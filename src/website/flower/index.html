@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Sunflower in the Breeze</title>
+<meta name="claude:search" content="A procedurally drawn, realistic sunflower on canvas, swaying gently in a changing breeze. It has Fibonacci-spiral seeds, golden petals, a curved stem and serrated veined leaves against a soft blurred meadow. Also known as a botanical animation or generative sunflower.">
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<style>html,body{height:100%}canvas{touch-action:none}</style>
+</head>
+<body class="m-0 overflow-hidden bg-amber-100">
+<canvas id="c" class="block h-full w-full" role="img" aria-label="A sunflower swaying in a gentle breeze"></canvas>
+<p id="fb" class="hidden p-6 text-stone-700">Your browser doesn’t support canvas, so the sunflower can’t be drawn.</p>
+<div class="pointer-events-none fixed bottom-0 left-0 px-5 text-sm italic text-white/80" style="padding-bottom:calc(1rem + env(safe-area-inset-bottom,0px));font-family:Georgia,serif;text-shadow:0 1px 6px rgba(0,0,0,.4)">Helianthus annuus</div>
+
+<script>
+(() => {
+'use strict';
+const cv = document.getElementById('c'), ctx = cv.getContext && cv.getContext('2d');
+if (!ctx) { document.getElementById('fb').classList.remove('hidden'); cv.classList.add('hidden'); return; }
+const TAU = Math.PI * 2;
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const canBlur = 'filter' in CanvasRenderingContext2D.prototype;
+const mk = (w, h) => { const c = document.createElement('canvas'); c.width = Math.ceil(w); c.height = Math.ceil(h); return c; };
+
+/* ---------- utilities: seeded random + smooth value noise ---------- */
+function rng(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+const NT = new Float32Array(512); { const r = rng(7); for (let i = 0; i < 512; i++) NT[i] = r(); }
+const sm = t => t * t * (3 - 2 * t);
+const noise = x => { const i = Math.floor(x), f = x - i; return NT[i & 511] + (NT[(i + 1) & 511] - NT[i & 511]) * sm(f); };
+
+/* Wind: layered sines (rhythm) x slowly drifting gust envelope (intensity) + noise (direction changes). Range ~ -1..1 */
+function wind(t) {
+  t += 100;
+  const gust = 0.4 + 0.6 * noise(t * 0.12);
+  const dir = Math.sin(t * 0.47) * 0.6 + Math.sin(t * 1.13 + 1.7) * 0.28 + (noise(t * 0.3 + 40) - 0.5) * 0.5 + 0.18 * Math.sin(t * 0.19);
+  return dir * gust * (reduce ? 0.5 : 1);
+}
+
+let W, H, U, dpr, bg, fg, S, base, petals = [], leaves = [], dust = [];
+const N = 26;                         // stem segments
+const pts = new Float32Array((N + 1) * 2), ang = new Float32Array(N + 1);
+const RD = 88;                        // disc radius in design units
+
+/* ================= GEOMETRY / SPRITES (built once per resize) ================= */
+
+/** One petal sprite: pointing +x, origin at its base. Gradient, veins, translucency, edge shading. */
+function petalSprite(r) {
+  const L = (104 + r() * 34) * U, h = L * (0.17 + r() * 0.05), cu = (r() - 0.5) * L * 0.16, tw = (r() - 0.5) * L * 0.05, pad = 4 * U;
+  const c = mk(L + pad * 2, h * 2.7 + pad * 2), g = c.getContext('2d');
+  g.translate(pad, c.height / 2);
+  const tip = cu * 1.4 + tw;
+  const path = () => { g.beginPath(); g.moveTo(0, 0); g.bezierCurveTo(L * .22, -h * 1.2, L * .7, -h * 1.25 + cu, L, tip); g.bezierCurveTo(L * .72, h * 1.1 + cu, L * .2, h * 1.25, 0, 0); g.closePath(); };
+  const j = r() * 8, lg = g.createLinearGradient(0, 0, L, 0);
+  lg.addColorStop(0, `hsl(${30 + r() * 4},95%,38%)`); lg.addColorStop(.25, `hsl(${38 + j * .4},97%,49%)`);
+  lg.addColorStop(.65, `hsl(${46 + j * .3},98%,55%)`); lg.addColorStop(1, `hsl(${50 + j * .3},98%,62%)`);
+  path(); g.fillStyle = lg; g.fill(); g.save(); g.clip();
+  const sg = g.createLinearGradient(0, -h, 0, h);           // sunlight from above
+  sg.addColorStop(0, 'rgba(255,255,190,.30)'); sg.addColorStop(.5, 'rgba(255,255,190,0)'); sg.addColorStop(1, 'rgba(150,70,0,.24)');
+  g.fillStyle = sg; g.fillRect(-1, -2 * h, L + 2, 4 * h);
+  for (let k = -3; k <= 3; k++) {                           // longitudinal veins
+    const y0 = k * h * .18;
+    g.beginPath(); g.moveTo(L * .04, y0 * .3); g.quadraticCurveTo(L * .5, y0 * 1.2 + cu * .5, L * .96, tip + k * h * .03);
+    g.strokeStyle = 'rgba(170,80,0,.22)'; g.lineWidth = U; g.stroke();
+    g.translate(0, 1.3 * U); g.strokeStyle = 'rgba(255,240,150,.18)'; g.stroke(); g.translate(0, -1.3 * U);
+  }
+  const bd = g.createLinearGradient(0, 0, L * .35, 0); bd.addColorStop(0, 'rgba(110,45,0,.5)'); bd.addColorStop(1, 'rgba(110,45,0,0)');
+  g.fillStyle = bd; g.fillRect(0, -2 * h, L * .4, 4 * h);
+  g.restore(); path(); g.strokeStyle = 'rgba(150,70,0,.35)'; g.lineWidth = 1.2 * U; g.stroke();
+  return { c, ox: pad, oy: c.height / 2 };
+}
+
+/** Seed head: Fibonacci phyllotaxis (golden angle), per-seed colour/size/shading, florets ring, dome lighting, cast shadow. */
+function generateSeedHead(r) {
+  const Rd = RD * U, E = 1.28, c = mk(Rd * 2 * E, Rd * 2 * E), g = c.getContext('2d');
+  g.translate(c.width / 2, c.height / 2);
+  let sh = g.createRadialGradient(0, 0, Rd * .9, 0, 0, Rd * E);
+  sh.addColorStop(0, 'rgba(60,30,0,.55)'); sh.addColorStop(1, 'rgba(60,30,0,0)');
+  g.fillStyle = sh; g.beginPath(); g.arc(0, 0, Rd * E, 0, TAU); g.fill();
+  let b = g.createRadialGradient(0, 0, 0, 0, 0, Rd); b.addColorStop(0, '#1c0e05'); b.addColorStop(.7, '#33190a'); b.addColorStop(1, '#4a2a0e');
+  g.fillStyle = b; g.beginPath(); g.arc(0, 0, Rd, 0, TAU); g.fill();
+  const n = 1700, GA = Math.PI * (3 - Math.sqrt(5)), c0 = Rd / Math.sqrt(n) * 0.98;
+  for (let i = 1; i <= n; i++) {
+    const rr = c0 * Math.sqrt(i), a = i * GA, f = rr / Rd;
+    const x = Math.cos(a) * rr + (r() - .5) * c0 * .15, y = Math.sin(a) * rr + (r() - .5) * c0 * .15;
+    const rx = c0 * (0.72 + 0.3 * f) * (0.88 + r() * .25), ry = rx * 0.7;
+    const hue = 22 + f * 20 + r() * 8, sat = 45 + f * 30, lit = f < .82 ? 8 + f * 14 + r() * 7 : 20 + (f - .82) * 90 + r() * 8;
+    g.beginPath(); g.ellipse(x, y, rx, ry, a, 0, TAU);
+    g.fillStyle = `hsl(${hue},${sat}%,${lit}%)`; g.fill();
+    g.strokeStyle = 'rgba(0,0,0,.35)'; g.lineWidth = .5 * U; g.stroke();
+    g.beginPath(); g.ellipse(x - rx * .25, y - ry * .3, rx * .45, ry * .35, a, 0, TAU);
+    g.fillStyle = `rgba(255,200,120,${.06 + .2 * (1 - f) * r()})`; g.fill();
+  }
+  for (let i = 0; i < 260; i++) {                           // open yellow florets near the rim
+    const a = r() * TAU, f = .72 + .26 * r();
+    g.fillStyle = `hsla(${40 + r() * 8},90%,${42 + r() * 14}%,.6)`;
+    g.beginPath(); g.arc(Math.cos(a) * f * Rd, Math.sin(a) * f * Rd, (1 + 1.6 * r()) * U, 0, TAU); g.fill();
+  }
+  let d = g.createRadialGradient(-Rd * .35, -Rd * .4, Rd * .05, 0, 0, Rd * 1.05);   // dome lighting
+  d.addColorStop(0, 'rgba(255,215,140,.24)'); d.addColorStop(.5, 'rgba(255,200,120,0)'); d.addColorStop(1, 'rgba(0,0,0,.5)');
+  g.fillStyle = d; g.beginPath(); g.arc(0, 0, Rd, 0, TAU); g.fill();
+  g.strokeStyle = 'rgba(20,10,0,.6)'; g.lineWidth = 2 * U; g.beginPath(); g.arc(0, 0, Rd, 0, TAU); g.stroke();
+  return c;
+}
+
+/** Green bracts (sepals) peeking out behind the petals. */
+function bractSprite(r) {
+  const Rd = RD * U, c = mk(Rd * 3.2, Rd * 3.2), g = c.getContext('2d');
+  g.translate(c.width / 2, c.height / 2);
+  for (let ring = 0; ring < 2; ring++) for (let i = 0; i < 26; i++) {
+    g.save(); g.rotate(i / 26 * TAU + ring * .12 + (r() - .5) * .1);
+    const r0 = Rd * .8, len = Rd * (.42 + r() * .18) * (1 - ring * .12), w = Rd * (.17 + r() * .05);
+    const gr = g.createLinearGradient(r0, 0, r0 + len, 0); gr.addColorStop(0, `hsl(95,45%,${20 + ring * 4}%)`); gr.addColorStop(1, `hsl(${88 + r() * 12},50%,${34 + ring * 4}%)`);
+    g.beginPath(); g.moveTo(r0, -w); g.quadraticCurveTo(r0 + len * .6, -w * 1.1, r0 + len, 0); g.quadraticCurveTo(r0 + len * .6, w * 1.1, r0, w); g.closePath();
+    g.fillStyle = gr; g.fill(); g.strokeStyle = 'rgba(10,40,5,.5)'; g.lineWidth = U; g.stroke(); g.restore();
+  }
+  return c;
+}
+
+/** Serrated, veined, organically asymmetric leaf; base at origin, tip along +x. */
+function leafSprite(r, Lc) {
+  const L = Lc * U, Wd = L * (.40 + r() * .05), bend = (.05 + r() * .07) * L, pad = 6 * U;
+  const c = mk(L + pad * 2, Wd * 2 + bend + pad * 2), g = c.getContext('2d'), oy = pad + Wd;
+  g.translate(pad, oy);
+  const yc = t => bend * t * t, asy = (r() - .5) * .25, ph = r() * 10;
+  const hw = (t, s) => {
+    const b = Math.pow(Math.sin(Math.PI * Math.pow(t, .72)), .8) * Wd * (1 - .18 * t) * (1 + asy * s);
+    return b + ((t * 26 + ph + s * .4) % 1) * .06 * Wd * Math.min(1, t * 6) * Math.min(1, (1 - t) * 5);   // serration
+  };
+  const path = () => {
+    g.beginPath(); const M = 150;
+    for (let k = 0; k <= M; k++) { const t = k / M; g.lineTo(t * L, yc(t) - hw(t, -1)); }
+    for (let k = M; k >= 0; k--) { const t = k / M; g.lineTo(t * L, yc(t) + hw(t, 1)); }
+    g.closePath();
+  };
+  const lg = g.createLinearGradient(0, -Wd, 0, Wd + bend);
+  lg.addColorStop(0, '#79b53b'); lg.addColorStop(.5, '#4e8e2a'); lg.addColorStop(1, '#33701f');
+  path(); g.fillStyle = lg; g.fill(); g.save(); g.clip();
+  const hg = g.createLinearGradient(0, 0, L * .5, 0); hg.addColorStop(0, 'rgba(15,50,10,.4)'); hg.addColorStop(1, 'rgba(15,50,10,0)');
+  g.fillStyle = hg; g.fillRect(0, -Wd, L, Wd * 2 + bend);
+  for (let i = 0; i < 800; i++) {                           // surface texture
+    g.fillStyle = r() < .5 ? `rgba(220,255,150,${.03 + r() * .05})` : `rgba(10,40,5,${.03 + r() * .05})`;
+    g.fillRect(r() * L, (r() - .5) * Wd * 2 + bend * .4, U * (1 + r() * 2), U * (1 + r() * 2));
+  }
+  const line = (col, w) => { g.strokeStyle = col; g.lineWidth = w * U; g.stroke(); };
+  g.beginPath(); for (let t = 0; t <= 1.001; t += .05) g.lineTo(t * L, yc(t)); line('rgba(20,50,10,.5)', 4.6);
+  g.beginPath(); for (let t = 0; t <= 1.001; t += .05) g.lineTo(t * L, yc(t)); line('#b5d97a', 2.6);
+  for (let i = 1; i <= 10; i++) for (const s of [-1, 1]) {   // lateral + branching veins
+    const t0 = .06 + i * .085, t1 = Math.min(.97, t0 + .2), x0 = t0 * L, y0 = yc(t0), x1 = t1 * L, y1 = yc(t1) + s * hw(t1, s) * .86;
+    g.beginPath(); g.moveTo(x0, y0); g.quadraticCurveTo(x0 + (x1 - x0) * .35, y0 + (y1 - y0) * .75, x1, y1); line('rgba(190,225,130,.6)', 1.5);
+    for (let j = 1; j <= 3; j++) {
+      const f = j * .22, px = x0 + (x1 - x0) * f, py = y0 + (y1 - y0) * f * .8;
+      g.beginPath(); g.moveTo(px, py); g.lineTo(px + L * .035, py + s * Wd * .08); line('rgba(190,225,130,.28)', .8);
+    }
+  }
+  const gl = g.createLinearGradient(0, -Wd, L * .6, Wd * .3); gl.addColorStop(0, 'rgba(255,255,200,.16)'); gl.addColorStop(1, 'rgba(255,255,200,0)');
+  g.fillStyle = gl; g.fillRect(0, -Wd, L, Wd * 2 + bend);
+  g.restore(); path(); line('rgba(25,60,12,.5)', 1.1);
+  return { c, ox: pad, oy };
+}
+
+/** Blurry outdoor backdrop: sky, sun, hills, trees, out-of-focus sunflower field, light shafts. */
+function buildBG() {
+  bg = mk(W, H); const g = bg.getContext('2d'), r = rng(5);
+  const blur = p => { if (canBlur) g.filter = `blur(${p}px)`; };
+  const sky = g.createLinearGradient(0, 0, 0, H * .75); sky.addColorStop(0, '#8fc7ea'); sky.addColorStop(.6, '#d5ebf0'); sky.addColorStop(1, '#fdf1cb');
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  let sun = g.createRadialGradient(W * .16, H * .08, 0, W * .16, H * .08, H * .8);
+  sun.addColorStop(0, 'rgba(255,248,210,.95)'); sun.addColorStop(.2, 'rgba(255,235,170,.4)'); sun.addColorStop(1, 'rgba(255,235,170,0)');
+  g.fillStyle = sun; g.fillRect(0, 0, W, H);
+  const hill = (y0, amp, col, b, f) => {
+    blur(b * U); g.fillStyle = col; g.beginPath(); g.moveTo(0, H);
+    for (let x = 0; x <= W + 20; x += 20) g.lineTo(x, y0 + Math.sin(x / W * f + y0) * amp * U + Math.sin(x / W * f * 2.3) * amp * .4 * U);
+    g.lineTo(W, H); g.fill();
+  };
+  hill(H * .50, 30, '#a5c3b3', 8, 5); hill(H * .58, 26, '#86ad7c', 6, 6);
+  blur(7 * U); for (let i = 0; i < 40; i++) { g.fillStyle = `hsla(${95 + r() * 30},40%,${28 + r() * 12}%,.75)`; g.beginPath(); g.arc(r() * W, H * .56 + r() * 30 * U, (14 + r() * 26) * U, 0, TAU); g.fill(); }
+  hill(H * .68, 18, '#5f9a3e', 5, 7);
+  blur(9 * U); for (let i = 0; i < 70; i++) {                // distant, defocused sunflowers
+    const x = r() * W, y = H * (.64 + r() * .18), s = (9 + r() * 16) * U;
+    g.fillStyle = 'rgba(70,110,40,.8)'; g.fillRect(x - s * .1, y, s * .2, s * 2.5);
+    g.fillStyle = `hsl(${42 + r() * 8},90%,${52 + r() * 10}%)`; g.beginPath(); g.arc(x, y, s, 0, TAU); g.fill();
+    g.fillStyle = '#4a2a10'; g.beginPath(); g.arc(x, y, s * .42, 0, TAU); g.fill();
+  }
+  blur(3 * U); const gr = g.createLinearGradient(0, H * .78, 0, H); gr.addColorStop(0, '#6aa241'); gr.addColorStop(1, '#2d5a1c');
+  g.fillStyle = gr; g.fillRect(0, H * .8, W, H * .2);
+  if (canBlur) g.filter = 'none';
+  g.globalCompositeOperation = 'lighter';                    // soft light shafts
+  for (let i = 0; i < 6; i++) {
+    const a = .35 + i * .16 + r() * .05, w = .05 + r() * .06;
+    g.fillStyle = `rgba(255,240,180,${.035 + r() * .03})`; g.beginPath(); g.moveTo(W * .16, H * .08);
+    g.lineTo(W * .16 + Math.cos(a) * H * 2, H * .08 + Math.sin(a) * H * 2); g.lineTo(W * .16 + Math.cos(a + w) * H * 2, H * .08 + Math.sin(a + w) * H * 2); g.fill();
+  }
+}
+
+/** Foreground grass blades + warm sun wash (static overlay drawn on top). */
+function buildFG() {
+  fg = mk(W, H); const g = fg.getContext('2d'), r = rng(11);
+  for (let i = 0; i < 300; i++) {
+    const x = r() * W, y = H + 4 * U, h = (25 + r() * 95) * U * (.5 + .5 * Math.sin(x / W * 3 + 1) ** 2 + .3), bd = (r() - .5) * 50 * U, w = (2 + r() * 3) * U;
+    g.fillStyle = `hsl(${88 + r() * 25},${45 + r() * 15}%,${16 + r() * 22}%)`;
+    g.beginPath(); g.moveTo(x - w, y); g.quadraticCurveTo(x + bd * .3, y - h * .6, x + bd, y - h); g.quadraticCurveTo(x + bd * .3 + w, y - h * .6, x + w, y); g.fill();
+  }
+  const wash = g.createRadialGradient(W * .16, H * .08, 0, W * .16, H * .08, H * 1.1);
+  wash.addColorStop(0, 'rgba(255,230,160,.14)'); wash.addColorStop(1, 'rgba(255,230,160,0)'); g.fillStyle = wash; g.fillRect(0, 0, W, H);
+  const vg = g.createRadialGradient(W / 2, H / 2, H * .5, W / 2, H / 2, Math.max(W, H) * .8);
+  vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(20,35,10,.28)'); g.fillStyle = vg; g.fillRect(0, 0, W, H);
+}
+
+/** Petal instances: two staggered rings with varied length, curl, flip, phase. */
+function generatePetals(r) {
+  petals = [];
+  [[34, .78, .94, 1.1], [26, .84, .82, 1.0]].forEach(([cnt, r0, s0, s1], layer) => {
+    for (let i = 0; i < cnt; i++) petals.push({
+      a: (i + layer * .5 + (r() - .5) * .5) / cnt * TAU, v: (r() * S.petals.length) | 0, sc: s0 + r() * (s1 - s0),
+      flip: r() < .5 ? -1 : 1, r0: r0 * RD * U, ph: r() * TAU, f: 1.2 + r() * 1.6, tilt: (r() - .5) * .08
+    });
+  });
+}
+function generateLeaves(r) {
+  const spec = [[.15, -1, -.12, 245, 62], [.29, 1, -.2, 230, 60], [.43, -1, -.33, 200, 54], [.56, 1, -.42, 170, 48], [.69, -1, -.55, 135, 40]];
+  leaves = spec.map(([u, sx, a0, len, pl], i) => ({ u, sx, a0, pl: pl * U, spr: leafSprite(r, len), ph: r() * 10, front: i % 2 === 1 }));
+}
+function generateStem() { base = { x: W * (W > H ? .5 : .5), y: H * 1.0, len: 610 * U }; }
+
+function build() {
+  U = Math.min(H / 1000, W / 700);
+  const r = rng(2024);
+  S = { petals: Array.from({ length: 10 }, () => petalSprite(r)) };
+  S.head = generateSeedHead(r); S.bract = bractSprite(r);
+  generatePetals(r); generateLeaves(r); generateStem(); buildBG(); buildFG();
+  dust = Array.from({ length: 34 }, () => ({ x: r() * W, y: r() * H, z: .3 + r() * .7, p: r() * TAU }));
+}
+
+/* ================= ANIMATION ================= */
+
+/** Integrate stem curvature: static natural curve + travelling wind bend that grows toward the flexible tip. */
+function animateWind(t) {
+  const Ls = base.len / N; let x = base.x, y = base.y, acc = 0;
+  pts[0] = x; pts[1] = y; ang[0] = 0;
+  for (let i = 1; i <= N; i++) {
+    const u = i / N, w = wind(t * .9 - u * .5);
+    acc += (0.2 * w * Math.pow(u, 1.3) * 3 + 0.012 * Math.sin(t * 2.1 + u * 3) * u) / N;
+    const a = 0.2 * Math.sin(2.4 * u) + acc;
+    ang[i] = a; x += Math.sin(a) * Ls; y -= Math.cos(a) * Ls; pts[i * 2] = x; pts[i * 2 + 1] = y;
+  }
+}
+
+function drawStem() {
+  ctx.lineCap = 'round';
+  for (const [col, k, off] of [['#2a5519', 1, 0], ['#3f7d27', .72, 0], ['rgba(140,195,85,.75)', .28, -.24]]) {
+    for (let i = 0; i < N; i++) {
+      const u = i / N, w = (14 - 5 * u) * U * k, nx = Math.cos(ang[i]) * off * (14 - 5 * u) * U, ny = Math.sin(ang[i]) * off * (14 - 5 * u) * U;
+      ctx.strokeStyle = col; ctx.lineWidth = w; ctx.beginPath();
+      ctx.moveTo(pts[i * 2] + nx, pts[i * 2 + 1] + ny); ctx.lineTo(pts[i * 2 + 2] + nx, pts[i * 2 + 3] + ny); ctx.stroke();
+    }
+  }
+}
+
+function drawLeaf(lf, i, t) {
+  const k = Math.round(lf.u * N), px = pts[k * 2], py = pts[k * 2 + 1];
+  const a = lf.a0 + ang[k] * lf.sx * .6 + wind(t * 1.15 + i * 3.1) * .2 + .05 * Math.sin(t * 1.3 + lf.ph) + .025 * Math.sin(t * 2.9 + lf.ph * 2);
+  const dx = lf.sx * Math.cos(a), dy = Math.sin(a), qx = px + dx * lf.pl, qy = py + dy * lf.pl;
+  ctx.lineCap = 'round';
+  for (const [col, wd] of [['#2a5519', 5.5], ['#6fa83c', 2.2]]) {
+    ctx.strokeStyle = col; ctx.lineWidth = wd * U; ctx.beginPath(); ctx.moveTo(px, py);
+    ctx.quadraticCurveTo(px + dx * lf.pl * .5, py + dy * lf.pl * .5 - lf.pl * .28, qx, qy); ctx.stroke();
+  }
+  ctx.save(); ctx.translate(qx, qy); ctx.scale(lf.sx, 1); ctx.rotate(a);
+  ctx.drawImage(lf.spr.c, -lf.spr.ox, -lf.spr.oy); ctx.restore();
+}
+
+function drawHead(t) {
+  const a = ang[N], wv = wind(t * .9);
+  const hx = pts[N * 2] + Math.sin(a) * 14 * U, hy = pts[N * 2 + 1] - Math.cos(a) * 14 * U;
+  ctx.save(); ctx.translate(hx, hy); ctx.rotate(a * .85 + wv * .05 + .04 * Math.sin(t * .8));
+  ctx.scale(.94 + .05 * Math.sin(t * .35 + 1), 1);          // slow yaw foreshortening
+  ctx.drawImage(S.bract, -S.bract.width / 2, -S.bract.height / 2);
+  const gust = .4 + Math.abs(wv) * 1.6;
+  for (const p of petals) {                                 // back ring first, then front ring
+    const fl = Math.sin(t * p.f + p.ph) * .035 * gust + wv * .06 * Math.cos(p.a);
+    const sp = S.petals[p.v];
+    ctx.save(); ctx.rotate(p.a + p.tilt + fl); ctx.translate(p.r0, 0);
+    ctx.scale(p.sc * (1 + .025 * Math.sin(t * 1.7 + p.ph)), p.sc * p.flip);
+    ctx.drawImage(sp.c, -sp.ox, -sp.oy); ctx.restore();
+  }
+  ctx.drawImage(S.head, -S.head.width / 2, -S.head.height / 2);
+  ctx.restore();
+}
+
+function drawDust(t) {                                      // drifting pollen carried by the breeze
+  const wv = wind(t * .9);
+  for (const d of dust) {
+    d.x += (wv * 40 + 14) * d.z * dpr * .016; d.y += Math.sin(t * .7 + d.p) * .4 * dpr - .12 * dpr;
+    if (d.x > W + 10) d.x = -10; if (d.x < -10) d.x = W + 10; if (d.y < -10) d.y = H; if (d.y > H + 10) d.y = -10;
+    ctx.fillStyle = `rgba(255,245,200,${.25 * d.z})`; ctx.beginPath(); ctx.arc(d.x, d.y, 1.6 * U * d.z, 0, TAU); ctx.fill();
+  }
+}
+
+/** Compose one frame in painter's order. */
+function renderSunflower(t) {
+  ctx.drawImage(bg, 0, 0);
+  animateWind(t);
+  leaves.forEach((lf, i) => { if (!lf.front) drawLeaf(lf, i, t); });
+  drawStem();
+  leaves.forEach((lf, i) => { if (lf.front) drawLeaf(lf, i, t); });
+  drawHead(t); drawDust(t);
+  ctx.drawImage(fg, 0, 0);
+}
+
+/* ================= BOOT ================= */
+function resize() {
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  W = cv.width = Math.max(1, Math.round(innerWidth * dpr)); H = cv.height = Math.max(1, Math.round(innerHeight * dpr));
+  build();
+}
+let rt; addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(resize, 120); });
+resize();
+const t0 = performance.now();
+(function loop(now) { renderSunflower((now - t0) / 1000); requestAnimationFrame(loop); })(t0);
+})();
+</script>
+</body>
+</html>
